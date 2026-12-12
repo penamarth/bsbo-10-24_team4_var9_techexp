@@ -312,7 +312,7 @@ class TopSelector:
     def __init__(self, apps):
         self._apps = apps
 
-    def selectTopNByArea(self, apps, n=10):
+    def selectTopNByArea(self, apps, n=3):
         groups = {}
         for a in apps:
             groups.setdefault(a.area, []).append(a)
@@ -440,7 +440,7 @@ class GrantSystem:
         self._formFinalRating()
 
     def _formFinalRating(self):
-        return self._topSelector.selectTopNByArea(self._apps.findByStatus('PASSED_THRESHOLD'), 10)
+        return self._topSelector.selectTopNByArea(self._apps.findByStatus('PASSED_THRESHOLD'), 3)
 
     def ownScore(self, id, app):
         self.actor(id, 'EXPERT')
