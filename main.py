@@ -153,6 +153,13 @@ class UserRepository(Repository):
     def findAllByRole(self, role):
         return self.objects(User, 'SELECT * FROM users WHERE role=?', (role,))
 
+    def hasApplicantsWithoutApplications(self):
+        return bool(self.rows('''
+            SELECT 1 FROM users AS u WHERE u.role = 'APPLICANT'
+            AND NOT EXISTS (SELECT 1 FROM applications AS a WHERE a.applicant_id = u.id)
+            LIMIT 1
+        '''))
+
     def save(self, u):
         self.insert('users', u)
 
@@ -384,7 +391,6 @@ class GrantSystem:
     def submitApplication(self, id, desc, area):
         with self._db.transaction():
             a = self._applicationService.submitApplication(self.actor(id, 'APPLICANT'), desc, area)
-            require(not any((x.status in ('IN_TOP_N', 'APPROVED', 'REJECTED', 'REPORT_SUBMITTED') for x in self._apps.findAll())), 'Приём заявок завершён: рейтинг сформирован')
             self._runDistribution([a])
             return self._apps.findById(a.id)
 
@@ -431,7 +437,7 @@ class GrantSystem:
             self._finalizeIfReady()
 
     def _finalizeIfReady(self):
-        if any((not self._apps.findByApplicant(u.id) for u in self._users.findAllByRole('APPLICANT'))):
+        if self._users.hasApplicantsWithoutApplications():
             return
         if self._apps.findByStatus('SUBMITTED') or self._apps.findByStatus('DISTRIBUTED'):
             return
@@ -471,15 +477,33 @@ class GrantSystem:
     def availableAreas(self):
         return sorted({e.area_of_expertise for e in self._experts.findAll()})
 
+    def createApplicants(self, names):
+        names = [name.strip() for name in names if name.strip()]
+        require(names, 'Введите имя хотя бы одного заявителя')
+        with self._db.transaction():
+            self._seedDemoUsers()
+            for name in names:
+                self._createDemoUser(name, 'APPLICANT')
+
     def demoUsers(self):
         with self._db.transaction():
-            if not self._users.rows('SELECT id FROM users'):
-                for name, role, area in [('Анна', 'APPLICANT', None), ('Держатель', 'HOLDER', None), ('Эксперт 1', 'EXPERT', 'it'), ('Эксперт 2', 'EXPERT', 'it'), ('Эксперт 3', 'EXPERT', 'it'), ('Эксперт 4', 'EXPERT', 'it'), ('Эксперт 5', 'EXPERT', 'economics'), ('Эксперт 6', 'EXPERT', 'economics'), ('Эксперт 7', 'EXPERT', 'economics')]:
-                    id = uid()
-                    self._users.save(User(id, name, id + '@demo.local', '', role))
-                    if area:
-                        self._experts.save(ExpertProfile(id, area))
+            self._seedDemoUsers()
         return self._users.objects(User, 'SELECT * FROM users ORDER BY fio')
+
+    def _seedDemoUsers(self):
+        if self._users.rows('SELECT 1 FROM users LIMIT 1'):
+            return
+        self._createDemoUser('Анна', 'APPLICANT')
+        self._createDemoUser('Держатель', 'HOLDER')
+        for number, area in enumerate(['it'] * 4 + ['economics'] * 3, 1):
+            expert = self._createDemoUser(f'Эксперт {number}', 'EXPERT')
+            self._experts.save(ExpertProfile(expert.id, area))
+
+    def _createDemoUser(self, name, role):
+        user_id = uid()
+        user = User(user_id, name, user_id + '@demo.local', '', role)
+        self._users.save(user)
+        return user
 
 class Scheduler:
     """Optional internal retry trigger; immediate distribution needs no timer."""
