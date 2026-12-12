@@ -1,0 +1,89 @@
+@startuml
+skinparam responseMessageBelowArrow true
+
+actor "Эксперт" as expert_actor
+participant "ДайДенег\n(GrantSystem)" as system
+participant "Профиль эксперта\n(Expert)" as expert
+participant "Назначение\n(Assignment)" as assignment
+participant "Заявка\n(Application)" as application
+participant "Оценщик заявок\n(ScoreEvaluator)" as evaluator
+database "Хранилище назначений\n(AssignmentRepository)" as assignment_repo
+database "Хранилище заявок\n(ApplicationRepository)" as app_repo
+database "Хранилище оценок\n(ScoreRepository)" as score_repo
+
+note over expert_actor, system
+  Предусловие: эксперт аутентифицирован.
+  expertId получен из текущей сессии.
+end note
+
+expert_actor -> system : открыть список заявок на оценку
+activate system
+system -> assignment_repo : findByExpert(expertId)
+assignment_repo --> system : назначения эксперта
+loop Для каждого назначения со статусом ASSIGNED
+    system -> app_repo : findById(assignment.application_id)
+    app_repo --> system : app
+    opt Заявка найдена и app.status == DISTRIBUTED
+        system -> system : добавить заявку в список
+    end
+end
+system --> expert_actor : список заявок на оценку
+deactivate system
+
+expert_actor -> system : оценить_заявку(expertId, appId, value, comment)
+activate system
+system -> assignment_repo : findByExpert(expertId)
+assignment_repo --> system : назначения эксперта
+system -> system : найти назначение по application_id == appId
+
+alt Назначение отсутствует
+    system --> expert_actor : доступ запрещён
+else assignment.status == SCORED
+    system --> expert_actor : «Вы уже оценили эту заявку»
+else assignment.status == EXPIRED
+    system --> expert_actor : «Срок оценки истёк»
+else Назначение неактивно
+    system --> expert_actor : «Назначение недоступно»
+else assignment.status == ASSIGNED
+    system -> app_repo : findById(appId)
+    app_repo --> system : app
+    alt Заявка не найдена
+        system --> expert_actor : «Заявка не найдена»
+    else app.status != DISTRIBUTED
+        system -> assignment : status = EXPIRED
+        system -> assignment_repo : save(assignment)
+        system --> expert_actor : «Заявка уже оценена. Пересчёт итогового балла запрещён»
+    else Оценка вне диапазона 0–10 или не целое число
+        system --> expert_actor : «Введите целую оценку от 0 до 10»
+    else Заявка открыта для оценки
+        group Одна транзакция
+            system -> expert : оценить(app, value)
+            expert --> system : score
+            system -> system : заполнить assignment_id, comment и scored_at
+            system -> score_repo : save(score)
+            system -> assignment : status = SCORED
+            system -> assignment_repo : save(assignment)
+            system -> score_repo : findByApplication(appId)
+            score_repo --> system : scores
+            opt scores.size() == 3
+                system -> evaluator : evaluateApplication(app)
+                activate evaluator
+                evaluator -> score_repo : findByApplication(appId)
+                score_repo --> evaluator : три оценки
+                evaluator -> evaluator : isPassedThreshold(app, 6)
+                alt Не менее двух оценок строго больше 6
+                    evaluator -> application : status = PASSED_THRESHOLD
+                else Меньше двух оценок строго больше 6
+                    evaluator -> application : status = REJECTED
+                end
+                evaluator -> evaluator : calculateFinalScore(app)
+                evaluator -> application : final_score = среднее трёх оценок
+                evaluator -> app_repo : save(app)
+                deactivate evaluator
+            end
+        end
+        system --> expert_actor : «Оценка принята»
+    end
+end
+deactivate system
+@enduml
