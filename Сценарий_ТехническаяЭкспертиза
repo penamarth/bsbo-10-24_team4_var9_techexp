@@ -1,16 +1,14 @@
-1. Эксперт проходит аутентификацию. 
-2. Контроллер вызывает assignmentRepository.findByExpert(expert.id)— передаёт id эксперта, получает List<Assignment> (все назначения этого эксперта, включая уже оценённые).
-3. Контроллер фильтрует назначения: оставляет только те, у которых status == AssignmentStatus.ASSIGNED — это «заявки, которые мне ещё предстоит оценить». Назначения со SCORED и EXPIRED в список на оценку не попадают.
-4. Для каждого ASSIGNED-назначения контроллер вызывает applicationRepository.findById(assignment.id), получает Application и проверяет, что app.status == ApplicationStatus.DISTRIBUTED. Если заявка уже PASSED_THRESHOLD/REJECTED (кто-то добил 3-ю оценку раньше) — она не показывается эксперту.
-5. Эксперт выбирает value от 0 до 10, оставляет comment и нажимает «Отправить».
-6. проверка - контроллер вызывает assignmentRepository.findByExpertAndApplication(expert.id, appId). Если null — эксперт не назначался на эту заявку (подделка запроса) → отказ 403. Если status != ASSIGNED (уже SCORED или EXPIRED) → отказ: «Вы уже оценили эту заявку» / «Срок оценки истёк».
-7. проверка 2 - контроллер вызывает applicationRepository.findById(appId), проверяет app.status == DISTRIBUTED. Если статус другой (PASSED_THRESHOLD, REJECTED, IN_TOP_N, ...) — пересчёт запрещён. Контроллер переводит текущее назначение в EXPIRED (assignment.setStatus(EXPIRED), assignmentRepository.save(assignment)) и возвращает отказ: «Заявка уже оценена, пересчёт финального балла запрещён».
-8. контроллер создаёт new Score(id, value, comment, expert.id, appId)и вызывает scoreRepository.save(score). Оценка сохраняется в БД, привязанная к эксперту и заявке.
-9. контроллер вызывает assignment.setStatus(AssignmentStatus.SCORED)и assignmentRepository.save(assignment).
-10. контроллер вызывает scoreRepository.countByApplicationId(appId), чтобы получить count - количество оценок
-11. Если count == 3 — все три эксперта высказались. Контроллер вызывает scoreEvaluator.evaluate(app):
-    * scoreEvaluator вызывает scoreRepository.findByApplicationId(appId)→ List<Score> (ровно 3 штуки)
-    * scoreEvaluator.isPassedThreshold(app, threshold=6, minCount=2): считает, сколько оценок > 6. Если >= 2 — заявка проходит порог → app.setStatus(PASSED_THRESHOLD). Иначе → app.setStatus(REJECTED)
-    * scoreEvaluator.calculateFinalScore(app): считает среднее арифметическое трёх оценок → app.setFinalScore(avg).
-    * scoreEvaluator вызывает applicationRepository.save(app) — фиксирует статус и финальный балл.
-12. Контроллер возвращает эксперту подтверждение «Оценка принята». Если сработал ScoreEvaluator — эксперт видит, что заявка ушла из его списка
+Основной сценарий
+
+1. Эксперт проходит аутентификацию. Система получает expertId из текущей сессии.
+2. Система вызывает AssignmentRepository.findByExpert(expertId) и получает все назначения эксперта, включая уже оценённые.
+3. Система оставляет только назначения со статусом ASSIGNED. Назначения со статусами SCORED, EXPIRED и CANCELLED в список на оценку не попадают.
+4. Для каждого оставшегося назначения система вызывает ApplicationRepository.findById(assignment.application_id). В список попадают только существующие заявки со статусом DISTRIBUTED.
+5. Эксперт выбирает заявку, вводит целую оценку value от 0 до 10, оставляет comment и отправляет оценку.
+6. Система повторно получает назначения эксперта через AssignmentRepository.findByExpert(expertId) и ищет среди них назначение с application_id == appId. Если назначения нет, система отказывает в доступе (403 в веб-интерфейсе). Для SCORED она выводит «Вы уже оценили эту заявку», для EXPIRED — «Срок оценки истёк». Продолжить можно только со статусом ASSIGNED.
+7. Система вызывает ApplicationRepository.findById(appId). Если заявка отсутствует, система сообщает об этом. Если заявка уже вышла из статуса DISTRIBUTED, система сохраняет назначение со статусом EXPIRED через AssignmentRepository.save(assignment) и отклоняет отправку оценки. Итоговый балл сохраняется прежним. При неверной оценке система просит ввести целое число от 0 до 10.
+8. Система вызывает Expert.оценить(app, value) и получает объект Score. Она заполняет поля assignment_id = assignment.id, comment и scored_at и вызывает ScoreRepository.save(score). Через Assignment оценка связана с экспертом и заявкой.
+9. Система меняет статус назначения на SCORED и сохраняет его через AssignmentRepository.save(assignment).
+10. Система вызывает ScoreRepository.findByApplication(appId) и проверяет размер списка оценок.
+11. Когда сохранены три оценки, система вызывает ScoreEvaluator.evaluateApplication(app). Оценщик получает оценки через ScoreRepository.findByApplication(app.id). Метод isPassedThreshold(app, 6) проверяет, что минимум две оценки строго больше 6. Если условие выполняется, статус заявки меняется на PASSED_THRESHOLD, иначе — на REJECTED. Метод calculateFinalScore(app) вычисляет среднее арифметическое трёх оценок. Оценщик записывает его в final_score и сохраняет заявку через ApplicationRepository.save(app).
+12. После сохранения изменений система сообщает «Оценка принята». Заявка исчезает из списка этого эксперта после любой принятой оценки, поскольку его назначение теперь имеет статус SCORED. Сохранение оценки, изменение статуса назначения и финализация заявки выполняются в одной транзакции.
