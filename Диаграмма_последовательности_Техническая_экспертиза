@@ -7,9 +7,9 @@ participant "Профиль эксперта\n(Expert)" as expert
 participant "Назначение\n(Assignment)" as assignment
 participant "Заявка\n(Application)" as application
 participant "Оценщик заявок\n(ScoreEvaluator)" as evaluator
-database "Хранилище назначений\n(AssignmentRepository)" as assignment_repo
-database "Хранилище заявок\n(ApplicationRepository)" as app_repo
-database "Хранилище оценок\n(ScoreRepository)" as score_repo
+participant "Хранилище назначений\n(AssignmentRepository)" as assignment_repo
+participant "Хранилище заявок\n(ApplicationRepository)" as app_repo
+participant "Хранилище оценок\n(ScoreRepository)" as score_repo
 
 note over expert_actor, system
   Предусловие: эксперт аутентифицирован.
